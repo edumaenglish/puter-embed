@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' https://js.puter.com data: blob:;
+                 script-src 'self' 'unsafe-inline' https://js.puter.com qrc:;
+                 connect-src * data: blob:;
+                 img-src * data: blob:;
+                 style-src 'self' 'unsafe-inline';
+                 frame-ancestors *;">
+  <title>Puter Embed</title>
+  <script src="https://js.puter.com/v2/"></script>
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+</head>
+<body>
+<script>
+let bridge;
+new QWebChannel(qt.webChannelTransport, function (channel) {
+  bridge = channel.objects.bridge;
+  console.log('[PuterEmbed] WebChannel ready');
+});
+function delay(ms){ return new Promise(r=>setTimeout(r, ms)); }
+async function waitForPuter(maxMs=20000){
+  const start=Date.now();
+  while(Date.now()-start < maxMs){
+    if (window.puter && window.puter.ai && typeof window.puter.ai.chat === 'function'){ return true; }
+    console.log('[PuterEmbed] waiting for puter.ai...');
+    await delay(250);
+  }
+  throw new Error('Puter API not ready');
+}
+function withTimeout(promise, ms){
+  return Promise.race([promise, new Promise((_, rej)=>setTimeout(()=>rej(new Error('Puter chat timeout after '+ms+'ms')), ms))]);
+}
+async function doChat(prompt, model, imageUrl, stream) {
+  try {
+    console.log('[PuterEmbed] doChat called.', {online:navigator.onLine, model, stream:!!stream, image:!!imageUrl});
+    await waitForPuter(20000);
+    try { await withTimeout(fetch('https://js.puter.com/v2/', {mode:'no-cors'}), 5000); console.log('[PuterEmbed] connectivity probe ok'); } catch(e) { console.warn('[PuterEmbed] connectivity probe failed'); }
+    const opts = { model: model || 'google/gemini-2.5-flash' };
+    if (stream === true) opts.stream = true;
+    let task = imageUrl ? window.puter.ai.chat(prompt, imageUrl, opts) : window.puter.ai.chat(prompt, opts);
+    const resp = await withTimeout(task, 180000);
+    if (opts.stream && resp && resp[Symbol.asyncIterator]) {
+      let full=''; for await (const part of resp) { if (part && part.text) { full+=part.text; if (bridge && bridge.onPartial) bridge.onPartial(part.text); } }
+      console.log('[PuterEmbed] stream complete, total chars=', full.length);
+      if (bridge && bridge.onResult) bridge.onResult(full);
+    } else {
+      let out = (resp && typeof resp==='object' && 'text' in resp) ? (resp.text||'') : String(resp ?? '');
+      console.log('[PuterEmbed] final length=', out.length);
+      if (bridge && bridge.onResult) bridge.onResult(out);
+    }
+  } catch(e) {
+    console.error('[PuterEmbed] ERROR', e);
+    if (bridge && bridge.onError) bridge.onError(String(e));
+  }
+}
+</script>
+</body>
+</html>
